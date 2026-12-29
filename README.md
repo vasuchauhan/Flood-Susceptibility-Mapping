@@ -8,9 +8,9 @@ ten geographic factors. There are two methods:
 
 ![Map from the SVM](docs/susceptibility_svm.png)
 
-| Spreadsheet weights | Equal weights |
+| Equal weights (default) | Spreadsheet weights |
 |---|---|
-| ![Map using the spreadsheet weights](docs/susceptibility_spreadsheet_weights.png) | ![Map using equal weights](docs/susceptibility_equal_weights.png) |
+| ![Map using equal weights](docs/susceptibility_equal_weights.png) | ![Map using the spreadsheet weights](docs/susceptibility_spreadsheet_weights.png) |
 
 ## Results
 
@@ -47,7 +47,8 @@ pip install -r requirements.txt
 python final_code.py map
 ```
 
-Add `--weights equal` to weight every factor the same. To train the SVM on the bundled
+This weights every factor equally. Add `--weights spreadsheet` to use the spreadsheet
+weights instead. To train the SVM on the bundled
 flood records:
 
 ```bash
@@ -87,6 +88,9 @@ pip install pytest && python -m pytest
      the ROC AUC on ~10 km blocks kept out of both training and tuning. Factor
      importance is how much the AUC drops when that factor is shuffled.
 4. **Classify.** Split the score into very low, low, high and very high by natural breaks.
+
+The overlay weights all ten factors equally by default, because that matches recorded
+floods better. These are the optional spreadsheet weights:
 
 | Factor | Spreadsheet weight | Normalised |
 |---|---|---|

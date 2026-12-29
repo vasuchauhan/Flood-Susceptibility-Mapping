@@ -137,7 +137,7 @@ def load_factors(data_dir=DATA_DIR):
 # ------------------------------------------------------------ weighted overlay
 
 
-def get_weights(scheme="spreadsheet"):
+def get_weights(scheme="equal"):
     """Return factor weights summing to 1."""
     if scheme == "equal":
         weights = np.ones(len(FACTORS))
@@ -202,7 +202,7 @@ def load_inventory(path, ratings, profile, seed=0):
     if not (np.isfinite(lon) & np.isfinite(lat) & np.isin(y, (0, 1))).all():
         raise ValueError("Every row needs numeric coordinates and a flood value of 0 or 1.")
 
-    usable = covered(ratings, get_weights())
+    usable = covered(ratings, get_weights("spreadsheet"))
     if y.all():
         bg_lon, bg_lat = sample_background(lon, lat, usable, profile, seed)
         print(f"No rows with flood = 0: comparing with {bg_lon.size} random background points.")
@@ -323,7 +323,7 @@ def train(X, y, block, n_trials=30, seed=0):
 
 def predict_score(model, ratings):
     """SVM decision value per cell: higher is more susceptible. Not a probability."""
-    mapped = covered(ratings, get_weights())
+    mapped = covered(ratings, get_weights("spreadsheet"))
     # Ratings are whole numbers, so most cells repeat; score each combination once.
     digits = np.nan_to_num(ratings[:, mapped]).astype("int64")
     codes = 6 ** np.arange(len(digits)) @ digits
@@ -393,7 +393,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Flood susceptibility mapping for Kullu district.")
     commands = parser.add_subparsers(dest="command", required=True)
     overlay = commands.add_parser("map", help="weighted overlay of the ten factors")
-    overlay.add_argument("--weights", choices=["spreadsheet", "equal"], default="spreadsheet")
+    overlay.add_argument("--weights", choices=["equal", "spreadsheet"], default="equal")
     svm = commands.add_parser("train", help="train an SVM on observed flood points and map it")
     svm.add_argument(
         "inventory",

@@ -108,10 +108,10 @@ def test_overlay_averages_available_layers_only():
 def test_map_command_writes_outputs(data_dir, tmp_path):
     out = tmp_path / "out"
     fc.main(["map", "--data-dir", str(data_dir), "--output-dir", str(out)])
-    with rasterio.open(out / "overlay_spreadsheet_classes.tif") as src:
+    with rasterio.open(out / "overlay_equal_classes.tif") as src:
         assert src.crs.to_epsg() == 4326
         assert set(np.unique(src.read(1))) == {0, 1, 2, 3, 4}
-    assert (out / "overlay_spreadsheet_map.png").stat().st_size > 0
+    assert (out / "overlay_equal_map.png").stat().st_size > 0
 
 
 def test_svm_recovers_a_known_rule(data_dir, tmp_path):
