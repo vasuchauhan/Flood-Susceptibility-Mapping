@@ -3,7 +3,7 @@
 Two ways to produce a map from the ten factor rasters in ``Data/``:
 
     python final_code.py map                  # weighted overlay, needs no labels
-    python final_code.py train inventory.csv  # SVM, needs observed flood points
+    python final_code.py train                # SVM, learns from observed floods
 
 Every factor is put on a 1-5 rating where 5 is the most flood-prone.
 """
@@ -22,6 +22,7 @@ from sklearn.cluster import KMeans
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "Data"
 OUTPUT_DIR = ROOT / "outputs"
+FLOOD_POINTS = DATA_DIR / "flood_points.csv"
 
 REFERENCE = "Elevation"  # the raster whose grid every other layer is aligned to
 CLASS_NAMES = ["Very low", "Low", "High", "Very high"]
@@ -31,6 +32,11 @@ CLASS_COLORS = ["#84b9f3", "#338ced", "#1b64be", "#0e3d7e"]
 # the total weight. TWI and SPI have many gaps; requiring all ten layers would
 # discard more than half of the district.
 MIN_COVERAGE = 0.5
+
+# Used when an inventory lists floods only: how many comparison points to draw,
+# and how far they must be from every recorded flood.
+N_BACKGROUND = 500
+BACKGROUND_GAP_KM = 1.0
 
 
 @dataclass(frozen=True)
@@ -161,10 +167,30 @@ def weighted_overlay(ratings, weights):
 # ------------------------------------------------------------------------- SVM
 
 
-def load_inventory(path, ratings, profile):
+def sample_background(lon, lat, usable, profile, seed):
+    """Draw random mapped cells from the area the flood points span.
+
+    These are places with no recorded flood, not places known to stay dry.
+    """
+    rows, cols = np.nonzero(usable)
+    order = np.random.default_rng(seed).permutation(rows.size)[: 20 * N_BACKGROUND]
+    rows, cols = rows[order], cols[order]
+    xs, ys = rasterio.transform.xy(profile["transform"], rows, cols)
+    x, y = (np.asarray(v) for v in transform_coords(profile["crs"], "EPSG:4326", xs, ys))
+    keep = (x >= lon.min()) & (x <= lon.max()) & (y >= lat.min()) & (y <= lat.max())
+    east = (x[:, None] - lon) * 111.32 * np.cos(np.radians(lat.mean()))
+    north = (y[:, None] - lat) * 110.9
+    keep &= np.hypot(east, north).min(axis=1) >= BACKGROUND_GAP_KM
+    if not keep.any():
+        raise ValueError("No room for background points; add rows with flood = 0 instead.")
+    return x[keep][:N_BACKGROUND], y[keep][:N_BACKGROUND]
+
+
+def load_inventory(path, ratings, profile, seed=0):
     """Sample the factors at observed points.
 
-    The CSV needs the columns longitude, latitude (WGS84) and flood (1 or 0).
+    The CSV needs the columns longitude, latitude (WGS84) and flood (1 or 0). If
+    it has no rows with flood = 0, random background points stand in for them.
     Returns (X, y, block), where block identifies the ~10 km square of each point.
     """
     table = np.genfromtxt(path, delimiter=",", names=True, dtype=float, encoding="utf-8-sig")
@@ -176,10 +202,16 @@ def load_inventory(path, ratings, profile):
     if not (np.isfinite(lon) & np.isfinite(lat) & np.isin(y, (0, 1))).all():
         raise ValueError("Every row needs numeric coordinates and a flood value of 0 or 1.")
 
+    usable = covered(ratings, get_weights())
+    if y.all():
+        bg_lon, bg_lat = sample_background(lon, lat, usable, profile, seed)
+        print(f"No rows with flood = 0: comparing with {bg_lon.size} random background points.")
+        lon, lat = np.append(lon, bg_lon), np.append(lat, bg_lat)
+        y = np.append(y, np.zeros(bg_lon.size))
+
     xs, ys = transform_coords("EPSG:4326", profile["crs"], lon, lat)
     rows, cols = (np.asarray(v, int) for v in rowcol(profile["transform"], xs, ys))
     inside = (rows >= 0) & (rows < profile["height"]) & (cols >= 0) & (cols < profile["width"])
-    usable = covered(ratings, get_weights())
     inside[inside] = usable[rows[inside], cols[inside]]
     if not inside.all():
         print(f"Ignoring {(~inside).sum()} of {len(y)} points outside the mapped area.")
@@ -252,16 +284,24 @@ def train(X, y, block, n_trials=30, seed=0):
     """Tune and evaluate an SVM. Returns (model fitted on all points, metrics).
 
     Tuning is repeated inside each outer fold, so the reported AUC comes from
-    blocks that influenced neither the fit nor the hyperparameters.
+    blocks that influenced neither the fit nor the hyperparameters. The overlays
+    are scored on the same blocks for comparison.
     """
     from sklearn.inspection import permutation_importance
     from sklearn.metrics import roc_auc_score
 
     aucs, drops = [], []
+    overlays = {
+        scheme: weighted_overlay(X.T[:, :, None], get_weights(scheme)).ravel()
+        for scheme in ("spreadsheet", "equal")
+    }
+    overlay_aucs = {scheme: [] for scheme in overlays}
     for fit, test in spatial_folds(y, block, seed, min_folds=3):
         params = tune(X[fit], y[fit], block[fit], n_trials, seed)
         model = make_svm(**params).fit(X[fit], y[fit])
         aucs.append(roc_auc_score(y[test], model.decision_function(X[test])))
+        for scheme, score in overlays.items():
+            overlay_aucs[scheme].append(roc_auc_score(y[test], score[test]))
         drops.append(
             permutation_importance(
                 model, X[test], y[test], scoring="roc_auc", n_repeats=10, random_state=seed
@@ -274,6 +314,7 @@ def train(X, y, block, n_trials=30, seed=0):
         "flooded_points": int(y.sum()),
         "auc_mean": float(np.mean(aucs)),
         "auc_per_fold": [float(a) for a in aucs],
+        "overlay_auc_mean": {scheme: float(np.mean(a)) for scheme, a in overlay_aucs.items()},
         "params": params,
         "importance_auc_drop": dict(zip(FACTORS, np.mean(drops, axis=0).tolist())),
     }
@@ -354,7 +395,12 @@ def main(argv=None):
     overlay = commands.add_parser("map", help="weighted overlay of the ten factors")
     overlay.add_argument("--weights", choices=["spreadsheet", "equal"], default="spreadsheet")
     svm = commands.add_parser("train", help="train an SVM on observed flood points and map it")
-    svm.add_argument("inventory", help="CSV with the columns longitude, latitude, flood")
+    svm.add_argument(
+        "inventory",
+        nargs="?",
+        default=FLOOD_POINTS,
+        help="CSV with the columns longitude, latitude, flood (default: Data/flood_points.csv)",
+    )
     svm.add_argument("--trials", type=int, default=30, help="search steps per tuning run")
     svm.add_argument("--seed", type=int, default=0)
     for command in (overlay, svm):
@@ -371,7 +417,7 @@ def main(argv=None):
             score = weighted_overlay(ratings, weights)
             stem, title = f"overlay_{args.weights}", f"Flood susceptibility, Kullu district ({args.weights} weights)"
         else:
-            points = load_inventory(args.inventory, ratings, profile)
+            points = load_inventory(args.inventory, ratings, profile, args.seed)
             model, metrics = train(*points, n_trials=args.trials, seed=args.seed)
             print(json.dumps(metrics, indent=2))
             args.output_dir.mkdir(parents=True, exist_ok=True)

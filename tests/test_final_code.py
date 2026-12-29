@@ -168,3 +168,26 @@ def test_clustered_points_are_rejected():
     y = np.array([0, 1] * 10)
     with pytest.raises(ValueError, match="at least 3 blocks"):
         fc.train(np.ones((20, 10)), y, np.zeros(20, int))
+
+
+def test_flood_only_inventory_gets_background_points_away_from_floods(data_dir, tmp_path, monkeypatch):
+    monkeypatch.setattr(fc, "N_BACKGROUND", 50)
+    ratings, profile = fc.load_factors(data_dir)
+    path = tmp_path / "points.csv"
+    path.write_text("longitude,latitude,flood\n77.1,32.1,1\n77.4,32.4,1\n")
+    _, y, _ = fc.load_inventory(path, ratings, profile)
+    assert (y.sum(), (y == 0).sum()) == (2, 50)
+
+    lon, lat = np.array([77.1, 77.4]), np.array([32.1, 32.4])
+    x, z = fc.sample_background(lon, lat, np.ones((SIZE, SIZE), bool), profile, seed=0)
+    assert x.min() >= 77.1 and x.max() <= 77.4 and z.min() >= 32.1 and z.max() <= 32.4
+    # 1 km is at least 0.0089 degrees in every direction
+    assert np.hypot(x[:, None] - lon, z[:, None] - lat).min() > 0.0089
+
+
+def test_bundled_flood_points_are_valid():
+    table = np.genfromtxt(fc.FLOOD_POINTS, delimiter=",", names=True)
+    assert len(table) == 66
+    assert (table["flood"] == 1).all()
+    assert ((table["longitude"] > 76.9) & (table["longitude"] < 77.9)).all()
+    assert ((table["latitude"] > 31.7) & (table["latitude"] < 32.5)).all()
