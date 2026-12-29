@@ -70,9 +70,9 @@ def test_utm_layer_lands_on_the_right_cells(data_dir):
     assert (lulc[valid] == expected[valid]).mean() > 0.95
 
 
-def test_tpi_is_inverted_and_spi_is_not(data_dir):
+def test_tpi_is_inverted_and_spi_and_twi_are_not(data_dir):
     ratings, _ = fc.load_factors(data_dir)
-    for name, sign in (("SPI", 1), ("TPI", -1)):
+    for name, sign in (("SPI", 1), ("TWI", 1), ("TPI", -1)):
         with rasterio.open(data_dir / fc.FACTORS[name].filename) as src:
             raw = src.read(1, masked=True).filled(np.nan)
         layer = ratings[NAMES.index(name)]
@@ -127,6 +127,15 @@ def test_svm_recovers_a_known_rule(data_dir, tmp_path):
     np.testing.assert_allclose(score[50, :20], model.decision_function(ratings[:, 50, :20].T), rtol=1e-4)
     elevation = ratings[NAMES.index("Elevation")]
     assert np.nanmean(score[elevation == 5]) > np.nanmean(score[elevation == 1])
+
+
+def test_svm_ignores_layers_that_already_show_flood_damage():
+    rng = np.random.default_rng(0)
+    X = rng.integers(1, 6, (100, 10)).astype(float)
+    model = fc.make_svm(C=1, gamma=0.1).fit(X, X[:, NAMES.index("Elevation")] > 3)
+    changed = X.copy()
+    changed[:, [NAMES.index("LULC"), NAMES.index("NDVI")]] = 1
+    np.testing.assert_array_equal(model.decision_function(X), model.decision_function(changed))
 
 
 def test_svm_finds_nothing_in_random_labels(data_dir, tmp_path):
@@ -187,7 +196,9 @@ def test_flood_only_inventory_gets_background_points_away_from_floods(data_dir, 
 
 def test_bundled_flood_points_are_valid():
     table = np.genfromtxt(fc.FLOOD_POINTS, delimiter=",", names=True)
-    assert len(table) == 66
+    sources = np.loadtxt(fc.FLOOD_POINTS, delimiter=",", dtype=str, skiprows=1, usecols=5)
+    assert (sources == "HiFlo-DAT").sum() == 66
+    assert (sources == "Sentinel-2").sum() == 65
     assert (table["flood"] == 1).all()
     assert ((table["longitude"] > 76.9) & (table["longitude"] < 77.9)).all()
     assert ((table["latitude"] > 31.7) & (table["latitude"] < 32.5)).all()

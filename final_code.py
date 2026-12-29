@@ -29,8 +29,7 @@ CLASS_NAMES = ["Very low", "Low", "High", "Very high"]
 CLASS_COLORS = ["#84b9f3", "#338ced", "#1b64be", "#0e3d7e"]
 
 # A cell is mapped only if the layers present there carry at least this share of
-# the total weight. TWI and SPI have many gaps; requiring all ten layers would
-# discard more than half of the district.
+# the total weight. Elevation, slope and TPI have gaps in the far west.
 MIN_COVERAGE = 0.5
 
 # Used when an inventory lists floods only: how many comparison points to draw,
@@ -56,10 +55,15 @@ FACTORS = {
     "LULC": Factor("LULC_Reclassify1.tif", 6.54),
     "NDVI": Factor("NDVI_Reclass1.tif", 6.89),
     "Slope": Factor("Slope_Reclass1.tif", 26.95),
-    "SPI": Factor("SPI1.tif", 29.2, prone_end="high"),
+    "SPI": Factor("SPI.tif", 29.2, prone_end="high"),
     "TPI": Factor("TPI1.tif", 13.12, prone_end="low"),
-    "TWI": Factor("TWI_Reclass1.tif", 26.36),
+    "TWI": Factor("TWI.tif", 26.36, prone_end="high"),
 }
+
+# The LULC and NDVI rasters were made from images taken after the July 2023 flood,
+# so they already show the damage it did. An SVM given them would learn to spot
+# flooded ground rather than flood-prone ground.
+SVM_FACTORS = [name for name in FACTORS if name not in ("LULC", "NDVI")]
 
 
 # --------------------------------------------------------------------- loading
@@ -229,12 +233,15 @@ def load_inventory(path, ratings, profile, seed=0):
 
 
 def make_svm(C, gamma):
+    from sklearn.compose import ColumnTransformer
     from sklearn.impute import SimpleImputer
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import MinMaxScaler
     from sklearn.svm import SVC
 
+    columns = [list(FACTORS).index(name) for name in SVM_FACTORS]
     return make_pipeline(
+        ColumnTransformer([("svm_factors", "passthrough", columns)]),
         SimpleImputer(strategy="median", keep_empty_features=True),
         MinMaxScaler(),
         SVC(kernel="rbf", C=C, gamma=gamma, class_weight="balanced"),
@@ -316,7 +323,11 @@ def train(X, y, block, n_trials=30, seed=0):
         "auc_per_fold": [float(a) for a in aucs],
         "overlay_auc_mean": {scheme: float(np.mean(a)) for scheme, a in overlay_aucs.items()},
         "params": params,
-        "importance_auc_drop": dict(zip(FACTORS, np.mean(drops, axis=0).tolist())),
+        "importance_auc_drop": {
+            name: float(drop)
+            for name, drop in zip(FACTORS, np.mean(drops, axis=0))
+            if name in SVM_FACTORS
+        },
     }
     return make_svm(**params).fit(X, y), metrics
 

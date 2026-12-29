@@ -14,26 +14,35 @@ ten geographic factors. There are two methods:
 
 ## Results
 
-Tested against 38 distinct recorded flood locations and 500 random background points,
-in areas the SVM was not trained on. An AUC of 0.5 is chance and 1.0 is perfect.
+Tested against 103 distinct flood locations and 500 random background points, in areas
+the SVM was not trained on. An AUC of 0.5 is chance and 1.0 is perfect.
 
-| Method | AUC over three seeds | Recorded floods in "very high" | Area in "very high" |
+| Method | AUC over three seeds | Floods in "very high" | Area in "very high" |
 |---|---|---|---|
-| SVM | 0.95 to 0.97 | 37 of 38 (trained on these) | 11% |
-| Overlay, equal weights | 0.94 to 0.96 | 37 of 38 | 14% |
-| Overlay, spreadsheet weights | 0.87 to 0.88 | 28 of 38 | 13% |
+| SVM | 0.98 | 100 of 103 (trained on these) | 8% |
+| Overlay, equal weights | 0.98 | 101 of 103 | 18% |
+| Overlay, spreadsheet weights | 0.89 to 0.90 | 58 of 103 | 11% |
 
-The SVM and the equal-weight overlay perform about the same. Both beat the spreadsheet
-weights. Read these scores with care:
+**These scores mostly show that the maps find valley floors.** Picking out which part of a
+valley floor gets damaged is much harder. In a separate check, an SVM trained only on
+floods up to 2020 had to tell later flood damage from undamaged ground beside the same
+rivers:
 
+| Method | AUC, 2023 damage (45 points) | AUC, 2025 damage (13 points) |
+|---|---|---|
+| SVM | 0.81 | 0.67 |
+| Overlay, equal weights | 0.77 (inflated, see below) | 0.67 |
+| Overlay, spreadsheet weights | 0.54 | 0.56 |
+
+Other limits:
+
+- **The LULC and NDVI rasters were made after the July 2023 flood.** Most ground it
+  stripped is already mapped as water or gravel. The SVM leaves both layers out for this
+  reason. The overlays use them, which inflates their scores on 2023 damage.
 - **Background points are not confirmed dry.** They are random places at least 1 km from
-  a recorded flood, so the scores show how well a map separates recorded floods from the
-  wider landscape. They are not flood probabilities.
-- **Floods are recorded where people live.** The source is mostly newspapers and
-  government reports, so remote valleys are under-represented. Comparing only with
-  places close to a road lowers the overlay AUCs to about 0.87 (equal) and 0.79
-  (spreadsheet).
-- **38 locations is a small sample**, all in Kullu and Manali tehsils.
+  a recorded flood, so the scores are not flood probabilities.
+- **Both flood sources are partial.** HiFlo-DAT favours places where people report floods.
+  The satellite method only finds vegetated riverbanks that were stripped bare.
 
 ## Usage
 
@@ -79,14 +88,15 @@ pip install pytest && python -m pytest
 
 1. **Align.** Mask missing data and put every raster on the 30 m elevation grid. LULC
    and NDVI are in UTM 43N, the rest in WGS84.
-2. **Rate.** Every factor uses ratings from 1 to 5, where 5 is the most flood-prone. SPI
-   and TPI are stored as raw values, so they are split by natural breaks.
+2. **Rate.** Every factor uses ratings from 1 to 5, where 5 is the most flood-prone. TWI,
+   SPI and TPI are stored as raw values, so they are split by natural breaks.
 3. **Score.**
    - *Overlay:* the weighted mean of the ratings. Where a layer has a gap, the mean
      uses the remaining layers, provided they carry at least half of the total weight.
-   - *SVM:* an RBF-kernel SVM tuned with Bayesian optimisation (Optuna). Accuracy is
-     the ROC AUC on ~10 km blocks kept out of both training and tuning. Factor
-     importance is how much the AUC drops when that factor is shuffled.
+   - *SVM:* an RBF-kernel SVM on eight factors (all but LULC and NDVI), tuned with
+     Bayesian optimisation (Optuna). Accuracy is the ROC AUC on ~10 km blocks kept out of
+     both training and tuning. Factor importance is how much the AUC drops when that factor
+     is shuffled.
 4. **Classify.** Split the score into very low, low, high and very high by natural breaks.
 
 The overlay weights all ten factors equally by default, because that matches recorded
@@ -107,26 +117,68 @@ floods better. These are the optional spreadsheet weights:
 
 ## Flood records
 
-`Data/flood_points.csv` is adapted from **HiFlo-DAT**, a database of 128 floods in Kullu
-and Manali tehsils from 1846 to 2020. It keeps the 66 events whose position is marked as
-specific, and leaves out those marked generalised or unspecified. Several events share a
-location, which leaves 38 distinct map cells. `event` is the HiFlo-DAT event number.
+`Data/flood_points.csv` combines two sources, named in its `source` column.
+
+**HiFlo-DAT, 1846 to 2020 (66 events, 38 distinct map cells).** Adapted from a database of
+128 floods in Kullu and Manali tehsils. Only events whose position is marked as specific
+are kept. `event` is the HiFlo-DAT event number.
 
 > Johnson, Richard (2025). 'HiFlo-DAT' Database. BathSPAdata. Dataset.
 > https://doi.org/10.17870/bathspa.28053218.v1. Licensed under
 > [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
+**Sentinel-2, 2021 to 2025 (65 points).** Mapped by `derive_floods.py`, which compares
+cloud-free autumn images from one year to the next. It finds riverbanks that were
+vegetated and then stripped bare, joined to the channel and below 3,000 m. These are
+image interpretations, not field reports.
+
+| Year | Damaged riverbank | Points | When it happened |
+|---|---|---|---|
+| 2021 | 0.6 ha | 1 | not checked |
+| 2022 | 0.7 ha | 1 | not checked |
+| 2023 | 78.6 ha | 45 | 3 to 23 July, which spans the 9 to 11 July Beas flood |
+| 2024 | 4.6 ha | 5 | 17 July to 16 August |
+| 2025 | 16.8 ha | 13 | 21 August to 10 September |
+| 2026 | none | 0 | |
+
+The dates come from the last image before and the first clear image after the change. The
+points were also checked by eye, and one 2025 site was rejected as building work.
+
+Contains modified Copernicus Sentinel data 2020 to 2026.
+
+## Rebuilding the data
+
+TWI, SPI and the satellite flood points can be rebuilt from public data. This needs
+internet access and takes about a minute per script.
+
+```bash
+pip install -r requirements-data.txt
+```
+
+```bash
+python derive_terrain.py
+```
+
+```bash
+python derive_floods.py
+```
+
+TWI and SPI use the Copernicus 30 m elevation model (GLO-30, © DLR e.V. 2010-2014 and ©
+Airbus Defence and Space GmbH 2014-2018, provided under Copernicus by the European Union
+and ESA). Water is routed over a wider area than the district, so rivers arrive with the
+flow from their whole catchment.
+
 ## Known data issues
 
-- **The spreadsheet does not describe these rasters.** It lists elevations of -13 to
-  76 m, while Kullu is roughly 1,000 to 6,000 m. Its weights add up to 129 rather than
-  100, their origin is not recorded, and equal weights match recorded floods better.
-- **TWI has no data for about half of the district, and SPI for about a quarter.**
-  Regenerating both from the elevation model would improve the map.
-- **Elevation, slope, TPI, TWI and SPI have extra gaps west of 77.0°E.** They leave holes
-  in the SVM map and the spreadsheet-weight map.
-- **The LULC legend looks wrong.** Code 2 is listed as settlement but covers about 44%
-  of the district.
+- **LULC and NDVI postdate the July 2023 flood**, as explained above. Versions made from
+  images before July 2023 would let the SVM use them.
+- **The spreadsheet's class ranges were recovered from the rasters.** The original ranges
+  for elevation, slope and distance did not match this area. The last column of
+  `docs/Flood_Susceptibility_Factors.xlsx` says how each range was found. The NDVI ranges
+  could not be verified, and the drainage density values are not recorded.
+- **The origin of the spreadsheet weights is not recorded**, and equal weights match
+  recorded floods better.
+- **Elevation, slope and TPI have gaps west of 77.0°E.** Scores there use the other layers.
 - **`docs/KULLU2.png` is the original map** and is not produced by this code. It follows
   the elevation layer closely and matches the spreadsheet weights poorly.
 
@@ -135,4 +187,5 @@ location, which leaves 38 distinct map cells. `event` is the HiFlo-DAT event num
 - `Data/`: the ten factor rasters and the flood records
 - `docs/Flood_Susceptibility_Factors.xlsx`: class ranges, ratings and weights
 - `final_code.py`: the pipeline
+- `derive_terrain.py`, `derive_floods.py`: rebuild TWI, SPI and the satellite flood points
 - `tests/`: tests on small synthetic rasters
